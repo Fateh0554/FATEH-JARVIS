@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             JarvisScreen(
                 savedKey = prefs.getString("gemini_key", "") ?: "",
                 onSaveKey = { prefs.edit().putString("gemini_key", it.trim()).apply() },
-                onAsk = { prompt -> withContext(Dispatchers.IO) { askGemini(prompt) } },
+                onAsk = { prompt -> withContext(Dispatchers.Main) { CommandRouter.execute(this@MainActivity, prompt) } ?: withContext(Dispatchers.IO) { askGemini(prompt) } },
                 onSpeak = { speak(it) },
                 onEnableAutomation = {
                     startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
