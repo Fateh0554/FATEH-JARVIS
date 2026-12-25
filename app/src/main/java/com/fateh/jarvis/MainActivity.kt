@@ -1,16 +1,12 @@
 package com.fateh.jarvis
 
-import android.Manifest
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -23,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,6 +29,7 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
@@ -53,7 +49,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 onEnableAutomation = {
                     startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 },
-                onListen = { startListening() }
+                onListen = { receive -> startListening(receive) }
             )
         }
     }
@@ -70,7 +66,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
     }
 
-    private fun startListening() {
+    private var speechCallback: ((String) -> Unit)? = null
+
+    private fun startListening(onResult: (String) -> Unit) {
+        speechCallback = onResult
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             speak("Speech recognition is not available on this device.")
             return
@@ -90,7 +89,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 71 && resultCode == RESULT_OK) {
             val phrase = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!phrase.isNullOrBlank()) speak("سمعتك تقول: $phrase")
+            if (!phrase.isNullOrBlank()) speechCallback?.invoke(phrase)
         }
     }
 
@@ -136,7 +135,7 @@ private fun JarvisScreen(
     onAsk: suspend (String) -> String,
     onSpeak: (String) -> Unit,
     onEnableAutomation: () -> Unit,
-    onListen: () -> Unit
+    onListen: ((String) -> Unit) -> Unit
 ) {
     var key by remember { mutableStateOf(savedKey) }
     var prompt by remember { mutableStateOf("") }
@@ -186,11 +185,12 @@ private fun JarvisScreen(
                             scope.launch {
                                 reply = onAsk(question)
                                 busy = false
+                                onSpeak(reply)
                             }
                         }
                     }, modifier = Modifier.weight(1f), enabled = !busy
                 ) { Text(if (busy) "جارٍ التفكير..." else "إرسال") }
-                OutlinedButton(onClick = onListen, modifier = Modifier.weight(1f)) { Text("🎙 تحدث") }
+                OutlinedButton(onClick = { onListen { heard -> prompt = heard; if (!busy) { busy = true; scope.launch { reply = onAsk(heard); busy = false; onSpeak(reply) } } } }, modifier = Modifier.weight(1f)) { Text("🎙 تحدث") }
             }
             Spacer(Modifier.height(18.dp))
             OutlinedTextField(
