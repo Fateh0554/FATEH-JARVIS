@@ -1,31 +1,36 @@
-# FATEH JARVIS
+# FATEH JARVIS – Offline Edition
 
-Android personal assistant for POCO X7 Pro / Android 12+.
+Android personal assistant for POCO X7 Pro and Android 12+.
 
-## Current foundation (0.1.0)
-- Dark futuristic interface.
-- Gemini API connection (enter your key inside the app).
-- Android system speech recognition entry point.
-- Android Text-to-Speech response.
-- Accessibility service registration and permission hand-off.
-- GitHub Actions debug APK build.
+## Offline architecture (0.2.0)
+
+- Local GGUF inference through llama.cpp (ARM64 CPU).
+- Qwen2.5-1.5B-Instruct Q4_K_M model (about 1.12 GB).
+- No OpenAI, Gemini, or remote inference API.
+- On-device speech recognition through Android's on-device SpeechRecognizer when the Arabic offline pack is available.
+- Android Text-to-Speech configured to prefer an installed offline Arabic voice and a lower pitch.
+- Accessibility service foundation and local command routing.
+- Model download is a one-time setup step; after it finishes, inference does not require internet.
+
+## Install and first setup
+
+1. Install the APK from the GitHub Actions artifact.
+2. Open FATEH JARVIS and tap **Download AI model**. This one-time download is about 1.12 GB.
+3. Wait for the Android download notification to finish.
+4. Tap **Start local brain**. The first model load may take some time.
+5. Enable FATEH JARVIS in Android Accessibility settings if you want to use the supported app-control commands.
+6. For offline voice input, make sure an Arabic on-device speech recognition language pack is installed. Android settings and available language packs vary by device.
+7. Install an offline Arabic TTS voice in Android text-to-speech settings for spoken replies without a network connection.
+8. Turn on Airplane mode and test a text conversation.
+
+## Current command-control scope
+
+The local command router currently supports opening selected installed apps, Home, Back, and typing into a focused field when Accessibility is enabled. It does not yet provide unrestricted control of every app or protected Android setting. Sensitive actions must not be performed without explicit user confirmation.
 
 ## Build
-GitHub Actions builds a debug APK on every push to `main` and on manual dispatch. Download it from the workflow run's Artifacts section.
 
-## Setup
-1. Install the APK.
-2. Open the app and enter your Gemini API key.
-3. Save the key.
-4. Enable FATEH JARVIS in Android Accessibility settings only if you want to test accessibility features.
+GitHub Actions downloads llama.cpp at build time, configures the Android NDK for arm64-v8a, and builds the APK. The large GGUF model is downloaded separately by the app and is not bundled inside the APK.
 
-## Security notes
-The API key is stored in app-private preferences on the device, but a key embedded in or used by a client app can still be extracted by a determined attacker. Restrict the key in Google AI Studio and do not commit it to this repository. A private proxy backend is recommended before public distribution.
+## Privacy
 
-## Roadmap
-- Verified command planner and step-by-step UI automation.
-- Explicit confirmation gate for sensitive actions.
-- Arabic / Algerian dialect assistant persona.
-- Foreground wake-word service ("Jarvis") with clear microphone indicator and Android background restrictions respected.
-- Optional premium neural voice provider.
-- Gmail integration through a separate OAuth flow.
+The language model runs on the phone. The INTERNET permission is used for the one-time model download; the inference engine does not send prompts to an online service. The model is stored in app-specific external files.
