@@ -34,7 +34,11 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
-    private val client = OkHttpClient.Builder().callTimeout(60, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .callTimeout(50, TimeUnit.SECONDS)
+        .build()
     private lateinit var prefs: SharedPreferences
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -100,8 +104,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         return try {
             val parts = JSONArray().put(JSONObject().put("text", prompt))
             val contents = JSONArray().put(JSONObject().put("parts", parts))
-            val payload = JSONObject().put("contents", contents)
-                .put("generationConfig", JSONObject().put("temperature", 0.65))
+            val generationConfig = JSONObject()
+                .put("temperature", 0.65)
+                .put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW"))
+            val payload = JSONObject()
+                .put("contents", contents)
+                .put("generationConfig", generationConfig)
             val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
             val request = Request.Builder()
                 .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
@@ -190,7 +198,7 @@ private fun JarvisScreen(
                             }
                         }
                     }, modifier = Modifier.weight(1f), enabled = !busy
-                ) { Text(if (busy) "جارٍ التفكير..." else "إرسال") }
+                ) { Text(if (busy) "جارٍ الرد..." else "إرسال") }
                 OutlinedButton(onClick = { onListen { heard -> prompt = heard; if (!busy) { busy = true; scope.launch { reply = onAsk(heard); busy = false; onSpeak(reply) } } } }, modifier = Modifier.weight(1f)) { Text("🎙 تحدث") }
             }
             Spacer(Modifier.height(18.dp))
@@ -207,7 +215,7 @@ private fun JarvisScreen(
                 Text("إعداد صلاحية التحكم بالتطبيقات")
             }
             Text(
-                "الإصدار الأولي 0.1.0 • التحكم الآلي قيد التطوير",
+                "الإصدار الأولي 0.1.0 • وضع الاستجابة السريعة",
                 color = Color.Gray, fontSize = 11.sp,
                 modifier = Modifier.padding(top = 18.dp, bottom = 20.dp)
             )
