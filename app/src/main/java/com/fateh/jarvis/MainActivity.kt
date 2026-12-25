@@ -104,7 +104,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 .put("generationConfig", JSONObject().put("temperature", 0.65))
             val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
             val request = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
                 .addHeader("x-goog-api-key", key)
                 .post(body).build()
             client.newCall(request).execute().use { response ->
