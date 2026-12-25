@@ -75,6 +75,8 @@ Java_com_fateh_jarvis_OfflineLlmEngine_nativeGenerate(JNIEnv *env, jobject, jstr
     }
 
     const std::string userPrompt = fromJString(env, jPrompt);
+    if (userPrompt.empty()) return env->NewStringUTF("اكتب سؤالك أولاً.");
+    LOGE("Generation started");
     const std::string prompt =
         "<|im_start|>system\n"
         "أنت FATEH JARVIS، مساعد شخصي ذكي. أجب بالعربية أو الدارجة الجزائرية حسب لغة المستخدم. "
@@ -112,7 +114,7 @@ Java_com_fateh_jarvis_OfflineLlmEngine_nativeGenerate(JNIEnv *env, jobject, jstr
                 break;
             }
         }
-        if (ok && llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) ok = false;
+        if (ok && llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, batch) < 0) ok = false;
     }
 
     std::string answer;
@@ -122,7 +124,7 @@ Java_com_fateh_jarvis_OfflineLlmEngine_nativeGenerate(JNIEnv *env, jobject, jstr
         llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.72f));
         llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
-        for (int i = 0; i < 320; ++i) {
+        for (int i = 0; i < 128; ++i) {
             const llama_token next = llama_sampler_sample(sampler, g_context, -1);
             if (llama_vocab_is_eog(vocab, next)) break;
 
@@ -139,7 +141,7 @@ Java_com_fateh_jarvis_OfflineLlmEngine_nativeGenerate(JNIEnv *env, jobject, jstr
 
             llama_batch_ext_clear(batch);
             if (!addToken(batch, next, tokenCount + i, true) ||
-                llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+                llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, batch) < 0) {
                 break;
             }
         }
@@ -147,7 +149,11 @@ Java_com_fateh_jarvis_OfflineLlmEngine_nativeGenerate(JNIEnv *env, jobject, jstr
     }
 
     llama_batch_ext_free(batch);
-    if (!ok) return env->NewStringUTF("حدث خطأ أثناء معالجة الطلب. أعد تحميل النموذج.");
+    if (!ok) {
+        LOGE("Prompt evaluation failed");
+        return env->NewStringUTF("حدث خطأ أثناء معالجة الطلب. حاول مرة أخرى.");
+    }
+    LOGE("Generation finished, output bytes=%zu", answer.size());
     if (answer.empty()) answer = "لم أتمكن من تكوين إجابة. حاول بصياغة أخرى.";
     return env->NewStringUTF(answer.c_str());
 }
