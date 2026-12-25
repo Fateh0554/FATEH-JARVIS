@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FATEH JARVIS</string>
+    <string name="accessibility_description">Allows FATEH JARVIS to automate visible interface actions when explicitly enabled by the user.</string>
+</resources>
