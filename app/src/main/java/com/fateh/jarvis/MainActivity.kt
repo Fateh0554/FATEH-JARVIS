@@ -26,6 +26,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.SocketTimeoutException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -35,9 +36,9 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .callTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(100, TimeUnit.SECONDS)
         .build()
     private lateinit var prefs: SharedPreferences
 
@@ -47,9 +48,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         setContent {
             JarvisScreen(
-                savedKey = prefs.getString("gemini_key", "") ?: "",
-                onSaveKey = { prefs.edit().putString("gemini_key", it.trim()).apply() },
-                onAsk = { prompt -> withContext(Dispatchers.Main) { CommandRouter.execute(this@MainActivity, prompt) } ?: withContext(Dispatchers.IO) { askGemini(prompt) } },
+                savedKey = prefs.getString("openai_key", "") ?: "",
+                onSaveKey = { prefs.edit().putString("openai_key", it.trim()).apply() },
+                onAsk = { prompt ->
+                    withContext(Dispatchers.Main) { CommandRouter.execute(this@MainActivity, prompt) }
+                        ?: withContext(Dispatchers.IO) { askOpenAI(prompt) }
+                },
                 onSpeak = { speak(it) },
                 onEnableAutomation = {
                     startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -98,34 +102,63 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun askGemini(prompt: String): String {
-        val key = prefs.getString("gemini_key", "").orEmpty()
-        if (key.isBlank()) return "أدخل Gemini API Key في خانة الإعدادات أولاً."
+    private fun askOpenAI(prompt: String): String {
+        val key = prefs.getString("openai_key", "").orEmpty()
+        if (key.isBlank()) return "أدخل OpenAI API Key في خانة الإعدادات ثم احفظه."
         return try {
-            val parts = JSONArray().put(JSONObject().put("text", prompt))
-            val contents = JSONArray().put(JSONObject().put("parts", parts))
-            val generationConfig = JSONObject()
-                .put("temperature", 0.65)
-                .put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW"))
             val payload = JSONObject()
-                .put("contents", contents)
-                .put("generationConfig", generationConfig)
+                .put("model", "gpt-6-luna")
+                .put("input", prompt)
+                .put("reasoning", JSONObject().put("effort", "none"))
+                .put("text", JSONObject().put("verbosity", "low"))
+                .put("max_output_tokens", 700)
+
             val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
             val request = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent")
-                .addHeader("x-goog-api-key", key)
-                .post(body).build()
+                .url("https://api.openai.com/v1/responses")
+                .addHeader("Authorization", "Bearer " + key)
+                .addHeader("Content-Type", "application/json")
+                .post(body)
+                .build()
+
             client.newCall(request).execute().use { response ->
                 val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) return "Gemini error (${response.code}): ${raw.take(300)}"
+                if (!response.isSuccessful) {
+                    val detail = try {
+                        val error = JSONObject(raw).optJSONObject("error")
+                        error?.optString("message")?.takeIf { it.isNotBlank() } ?: raw.take(500)
+                    } catch (_: Exception) { raw.take(500) }
+
+                    return when (response.code) {
+                        401 -> "مفتاح OpenAI غير صحيح أو غير صالح. راجع API Key."
+                        429 -> "وصلت إلى حد الاستخدام أو لا يوجد رصيد API كافٍ في حساب OpenAI. تحقق من Billing وUsage. التفاصيل: " + detail
+                        400 -> "طلب OpenAI غير مقبول. التفاصيل: " + detail
+                        else -> "خطأ OpenAI (" + response.code + "): " + detail
+                    }
+                }
+
                 val root = JSONObject(raw)
-                root.optJSONArray("candidates")?.optJSONObject(0)
-                    ?.optJSONObject("content")?.optJSONArray("parts")
-                    ?.optJSONObject(0)?.optString("text")
-                    ?: "لم يصلني رد مفهوم من Gemini."
+                val output = root.optJSONArray("output") ?: JSONArray()
+                val answer = StringBuilder()
+                for (i in 0 until output.length()) {
+                    val item = output.optJSONObject(i) ?: continue
+                    if (item.optString("type") != "message") continue
+                    val parts = item.optJSONArray("content") ?: continue
+                    for (j in 0 until parts.length()) {
+                        val part = parts.optJSONObject(j) ?: continue
+                        if (part.optString("type") == "output_text") {
+                            answer.append(part.optString("text"))
+                        }
+                    }
+                }
+                answer.toString().trim().ifBlank {
+                    "وصل رد من OpenAI لكن ما لقيتش فيه نص. جرّب أمر أقصر."
+                }
             }
+        } catch (_: SocketTimeoutException) {
+            "انتهت مهلة الاتصال بخدمة OpenAI. تحقق من الإنترنت ثم أعد المحاولة."
         } catch (e: Exception) {
-            "تعذر الاتصال: ${e.message ?: "خطأ غير معروف"}"
+            "تعذر الاتصال بـ OpenAI: " + (e.message ?: "خطأ غير معروف")
         }
     }
 
@@ -199,23 +232,33 @@ private fun JarvisScreen(
                         }
                     }, modifier = Modifier.weight(1f), enabled = !busy
                 ) { Text(if (busy) "جارٍ الرد..." else "إرسال") }
-                OutlinedButton(onClick = { onListen { heard -> prompt = heard; if (!busy) { busy = true; scope.launch { reply = onAsk(heard); busy = false; onSpeak(reply) } } } }, modifier = Modifier.weight(1f)) { Text("🎙 تحدث") }
+                OutlinedButton(onClick = { onListen { heard ->
+                    prompt = heard
+                    if (!busy) {
+                        busy = true
+                        scope.launch {
+                            reply = onAsk(heard)
+                            busy = false
+                            onSpeak(reply)
+                        }
+                    }
+                } }, modifier = Modifier.weight(1f)) { Text("🎙 تحدث") }
             }
             Spacer(Modifier.height(18.dp))
             OutlinedTextField(
                 value = key, onValueChange = { key = it },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Gemini API Key") },
-                placeholder = { Text("أدخل المفتاح هنا") },
+                label = { Text("OpenAI API Key") },
+                placeholder = { Text("أدخل مفتاح OpenAI هنا") },
                 singleLine = true
             )
-            Button(onClick = { onSaveKey(key); reply = "تم حفظ المفتاح على هذا الهاتف." },
+            Button(onClick = { onSaveKey(key); reply = "تم حفظ OpenAI API Key على هذا الهاتف." },
                 modifier = Modifier.fillMaxWidth()) { Text("حفظ المفتاح") }
             OutlinedButton(onClick = onEnableAutomation, modifier = Modifier.fillMaxWidth()) {
                 Text("إعداد صلاحية التحكم بالتطبيقات")
             }
             Text(
-                "الإصدار الأولي 0.1.0 • وضع الاستجابة السريعة",
+                "OpenAI API • gpt-6-luna • وضع الاستجابة السريعة",
                 color = Color.Gray, fontSize = 11.sp,
                 modifier = Modifier.padding(top = 18.dp, bottom = 20.dp)
             )
