@@ -151,11 +151,18 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val arabic = Locale("ar", "DZ")
         val localArabicVoice = tts?.voices
             ?.filter { it.locale.language == "ar" && !it.isNetworkConnectionRequired }
-            ?.maxByOrNull { it.quality }
-        if (localArabicVoice != null) tts?.voice = localArabicVoice
-        else tts?.language = arabic
-        tts?.setPitch(0.78f)
-        tts?.setSpeechRate(0.90f)
+            ?.maxWithOrNull(compareBy<Voice> { if (it.locale.country.equals("DZ", true)) 1 else 0 }
+                .thenBy { it.quality }
+                .thenBy { if (it.latency == Voice.LATENCY_LOW) 1 else 0 })
+        if (localArabicVoice != null) {
+            tts?.voice = localArabicVoice
+            tts?.setLanguage(localArabicVoice.locale)
+        } else {
+            tts?.setLanguage(arabic)
+        }
+        // Avoid the unnaturally low pitch used in the first build.
+        tts?.setPitch(0.98f)
+        tts?.setSpeechRate(0.94f)
     }
 
     private fun speak(text: String) {
@@ -272,9 +279,14 @@ private fun JarvisScreen(
                                 if (!loading) {
                                     loading = true
                                     scope.launch {
-                                        reply = onLoadModel()
-                                        loading = false
-                                        onSpeak(reply)
+                                        try {
+                                            reply = onLoadModel()
+                                            onSpeak(reply)
+                                        } catch (e: Exception) {
+                                            reply = "تعذر تشغيل العقل المحلي: ${e.message ?: "خطأ غير معروف"}"
+                                        } finally {
+                                            loading = false
+                                        }
                                     }
                                 }
                             },
@@ -305,9 +317,14 @@ private fun JarvisScreen(
                             val question = prompt
                             busy = true
                             scope.launch {
-                                reply = onAsk(question)
-                                busy = false
-                                onSpeak(reply)
+                                try {
+                                    reply = onAsk(question)
+                                    onSpeak(reply)
+                                } catch (e: Exception) {
+                                    reply = "حدث خطأ أثناء التفكير: ${e.message ?: "أعد المحاولة"}"
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     },
@@ -320,9 +337,14 @@ private fun JarvisScreen(
                         if (!busy && modelLoaded) {
                             busy = true
                             scope.launch {
-                                reply = onAsk(heard)
-                                busy = false
-                                onSpeak(reply)
+                                try {
+                                    reply = onAsk(heard)
+                                    onSpeak(reply)
+                                } catch (e: Exception) {
+                                    reply = "حدث خطأ أثناء التفكير: ${e.message ?: "أعد المحاولة"}"
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     } },
