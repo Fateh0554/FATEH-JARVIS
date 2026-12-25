@@ -32,6 +32,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
@@ -46,7 +48,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             JarvisScreen(
                 savedKey = prefs.getString("gemini_key", "") ?: "",
                 onSaveKey = { prefs.edit().putString("gemini_key", it.trim()).apply() },
-                onAsk = { prompt -> askGemini(prompt) },
+                onAsk = { prompt -> withContext(Dispatchers.IO) { askGemini(prompt) } },
                 onSpeak = { speak(it) },
                 onEnableAutomation = {
                     startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
