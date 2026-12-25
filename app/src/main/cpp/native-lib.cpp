@@ -41,7 +41,6 @@ Java_com_fateh_jarvis_OfflineLlmEngine_nativeLoad(JNIEnv *env, jobject, jstring 
     if (g_model) { llama_model_free(g_model); g_model = nullptr; }
 
     if (!g_backend_ready) {
-        llama_log_set([](enum llama_log_level, const char *, void *) {}, nullptr);
         llama_backend_init();
         g_backend_ready = true;
     }
