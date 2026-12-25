@@ -1,189 +1,240 @@
 package com.fateh.jarvis
 
+import android.Manifest
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
-import android.content.SharedPreferences
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.SocketTimeoutException
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Locale
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
+    companion object {
+        private const val MODEL_NAME = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        private const val MODEL_URL = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        private const val MODEL_MIN_BYTES = 1_000_000_000L
+        private const val MIC_REQUEST = 501
+    }
+
     private var tts: TextToSpeech? = null
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .callTimeout(100, TimeUnit.SECONDS)
-        .build()
-    private lateinit var prefs: SharedPreferences
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var speechCallback: ((String) -> Unit)? = null
+    private lateinit var modelFile: File
+    private var downloadId = 0L
+    private var modelReady by mutableStateOf(false)
+    private var modelStatus by mutableStateOf("العقل المحلي غير محمّل")
+    private var modelLoaded by mutableStateOf(false)
+
+    private val downloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+            val completedId = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (completedId != downloadId) return
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val cursor = manager.query(DownloadManager.Query().setFilterById(completedId))
+            cursor?.use {
+                if (it.moveToFirst()) {
+                    val status = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                    if (status == DownloadManager.STATUS_SUCCESSFUL && modelFile.exists() &&
+                        modelFile.length() >= MODEL_MIN_BYTES) {
+                        modelReady = true
+                        modelStatus = "اكتمل تنزيل النموذج. يمكنك الآن فصل الإنترنت."
+                    } else {
+                        val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                        modelStatus = "فشل التنزيل (رمز $reason). أعد المحاولة."
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        prefs = getSharedPreferences("jarvis_private", MODE_PRIVATE)
+        modelFile = File(getExternalFilesDir("models"), MODEL_NAME)
+        modelReady = modelFile.exists() && modelFile.length() >= MODEL_MIN_BYTES
+        modelStatus = if (modelReady) "النموذج موجود على الهاتف" else "يلزم تنزيل العقل المحلي مرة واحدة (1.12 GB)"
         tts = TextToSpeech(this, this)
+        registerReceiver(downloadReceiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), RECEIVER_NOT_EXPORTED)
+
         setContent {
             JarvisScreen(
-                savedKey = prefs.getString("openai_key", "") ?: "",
-                onSaveKey = { prefs.edit().putString("openai_key", it.trim()).apply() },
+                modelReady = modelReady,
+                modelLoaded = modelLoaded,
+                modelStatus = modelStatus,
+                onDownloadModel = { downloadModel() },
+                onLoadModel = {
+                    val result = withContext(Dispatchers.IO) {
+                        OfflineLlmEngine.nativeLoad(modelFile.absolutePath)
+                    }
+                    if (result.isBlank()) {
+                        modelLoaded = true
+                        modelStatus = "جارفيس جاهز ويعمل محلياً دون إنترنت"
+                        "تم تشغيل العقل المحلي بنجاح."
+                    } else {
+                        modelLoaded = false
+                        modelStatus = result
+                        result
+                    }
+                },
                 onAsk = { prompt ->
-                    withContext(Dispatchers.Main) { CommandRouter.execute(this@MainActivity, prompt) }
-                        ?: withContext(Dispatchers.IO) { askOpenAI(prompt) }
+                    val command = withContext(Dispatchers.Main) {
+                        CommandRouter.execute(this@MainActivity, prompt)
+                    }
+                    if (command != null) command
+                    else withContext(Dispatchers.IO) {
+                        OfflineLlmEngine.nativeGenerate(prompt)
+                    }
                 },
                 onSpeak = { speak(it) },
+                onListen = { callback -> startOfflineListening(callback) },
                 onEnableAutomation = {
                     startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                },
-                onListen = { receive -> startListening(receive) }
+                }
             )
         }
     }
 
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            tts?.language = Locale("en", "US")
-            tts?.setPitch(0.82f)
-            tts?.setSpeechRate(0.88f)
+    private fun downloadModel() {
+        if (modelFile.exists() && modelFile.length() >= MODEL_MIN_BYTES) {
+            modelReady = true
+            modelStatus = "النموذج موجود بالفعل."
+            return
         }
+        try {
+            modelFile.parentFile?.mkdirs()
+            val request = DownloadManager.Request(Uri.parse(MODEL_URL))
+                .setTitle("FATEH JARVIS – Qwen AI")
+                .setDescription("تنزيل العقل المحلي مرة واحدة (1.12 GB)")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setAllowedOverMetered(true)
+                .setAllowedOverRoaming(false)
+                .setDestinationInExternalFilesDir(this, "models", MODEL_NAME)
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            downloadId = manager.enqueue(request)
+            modelStatus = "بدأ التنزيل. اترك التطبيق حتى يكتمل، ويمكنك متابعة الإشعار."
+        } catch (e: Exception) {
+            modelStatus = "تعذر بدء التنزيل: ${e.message ?: "خطأ غير معروف"}"
+        }
+    }
+
+    override fun onInit(status: Int) {
+        if (status != TextToSpeech.SUCCESS) return
+        val arabic = Locale("ar", "DZ")
+        val localArabicVoice = tts?.voices
+            ?.filter { it.locale.language == "ar" && !it.isNetworkConnectionRequired }
+            ?.maxByOrNull { it.quality }
+        if (localArabicVoice != null) tts?.voice = localArabicVoice
+        else tts?.language = arabic
+        tts?.setPitch(0.78f)
+        tts?.setSpeechRate(0.90f)
     }
 
     private fun speak(text: String) {
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "fateh_jarvis_reply")
     }
 
-    private var speechCallback: ((String) -> Unit)? = null
-
-    private fun startListening(onResult: (String) -> Unit) {
-        speechCallback = onResult
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            speak("Speech recognition is not available on this device.")
+    private fun startOfflineListening(callback: (String) -> Unit) {
+        speechCallback = callback
+        if (Build.VERSION.SDK_INT < 31 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            speak("التعرف الصوتي المحلي غير متوفر. ثبّت حزمة اللغة العربية دون إنترنت من إعدادات الصوت.")
             return
         }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-DZ")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "تكلم مع جارفيس")
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST)
+            return
         }
-        try { startActivityForResult(intent, 71) } catch (_: Exception) {
-            speak("لم أتمكن من تشغيل التعرف على الصوت.")
-        }
-    }
-
-    @Deprecated("Legacy activity result used for broad Android compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 71 && resultCode == RESULT_OK) {
-            val phrase = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!phrase.isNullOrBlank()) speechCallback?.invoke(phrase)
-        }
-    }
-
-    private fun askOpenAI(prompt: String): String {
-        val key = prefs.getString("openai_key", "").orEmpty()
-        if (key.isBlank()) return "أدخل OpenAI API Key في خانة الإعدادات ثم احفظه."
-        return try {
-            val payload = JSONObject()
-                .put("model", "gpt-6-luna")
-                .put("input", prompt)
-                .put("reasoning", JSONObject().put("effort", "none"))
-                .put("text", JSONObject().put("verbosity", "low"))
-                .put("max_output_tokens", 700)
-
-            val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            val request = Request.Builder()
-                .url("https://api.openai.com/v1/responses")
-                .addHeader("Authorization", "Bearer " + key)
-                .addHeader("Content-Type", "application/json")
-                .post(body)
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val detail = try {
-                        val error = JSONObject(raw).optJSONObject("error")
-                        error?.optString("message")?.takeIf { it.isNotBlank() } ?: raw.take(500)
-                    } catch (_: Exception) { raw.take(500) }
-
-                    return when (response.code) {
-                        401 -> "مفتاح OpenAI غير صحيح أو غير صالح. راجع API Key."
-                        429 -> "وصلت إلى حد الاستخدام أو لا يوجد رصيد API كافٍ في حساب OpenAI. تحقق من Billing وUsage. التفاصيل: " + detail
-                        400 -> "طلب OpenAI غير مقبول. التفاصيل: " + detail
-                        else -> "خطأ OpenAI (" + response.code + "): " + detail
+        try {
+            if (speechRecognizer == null) {
+                speechRecognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(params: Bundle?) { speak("أنا أستمع.") }
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onBufferReceived(buffer: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) { speak("لم أتمكن من فهم الصوت. حاول مرة أخرى.") }
+                    override fun onResults(results: Bundle?) {
+                        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        if (!text.isNullOrBlank()) speechCallback?.invoke(text)
                     }
-                }
-
-                val root = JSONObject(raw)
-                val output = root.optJSONArray("output") ?: JSONArray()
-                val answer = StringBuilder()
-                for (i in 0 until output.length()) {
-                    val item = output.optJSONObject(i) ?: continue
-                    if (item.optString("type") != "message") continue
-                    val parts = item.optJSONArray("content") ?: continue
-                    for (j in 0 until parts.length()) {
-                        val part = parts.optJSONObject(j) ?: continue
-                        if (part.optString("type") == "output_text") {
-                            answer.append(part.optString("text"))
-                        }
-                    }
-                }
-                answer.toString().trim().ifBlank {
-                    "وصل رد من OpenAI لكن ما لقيتش فيه نص. جرّب أمر أقصر."
-                }
+                    override fun onPartialResults(partialResults: Bundle?) {}
+                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                })
             }
-        } catch (_: SocketTimeoutException) {
-            "انتهت مهلة الاتصال بخدمة OpenAI. تحقق من الإنترنت ثم أعد المحاولة."
-        } catch (e: Exception) {
-            "تعذر الاتصال بـ OpenAI: " + (e.message ?: "خطأ غير معروف")
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-DZ")
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            }
+            speechRecognizer?.startListening(intent)
+        } catch (_: Exception) {
+            speak("تعذر تشغيل التعرف الصوتي المحلي.")
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == MIC_REQUEST && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            speechCallback?.let { startOfflineListening(it) }
         }
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(downloadReceiver) } catch (_: Exception) {}
+        speechRecognizer?.destroy()
         tts?.stop()
         tts?.shutdown()
-        client.dispatcher.executorService.shutdown()
+        if (modelLoaded) OfflineLlmEngine.nativeRelease()
         super.onDestroy()
     }
 }
 
 @Composable
 private fun JarvisScreen(
-    savedKey: String,
-    onSaveKey: (String) -> Unit,
+    modelReady: Boolean,
+    modelLoaded: Boolean,
+    modelStatus: String,
+    onDownloadModel: () -> Unit,
+    onLoadModel: suspend () -> String,
     onAsk: suspend (String) -> String,
     onSpeak: (String) -> Unit,
-    onEnableAutomation: () -> Unit,
-    onListen: ((String) -> Unit) -> Unit
+    onListen: ((String) -> Unit) -> Unit,
+    onEnableAutomation: () -> Unit
 ) {
-    var key by remember { mutableStateOf(savedKey) }
     var prompt by remember { mutableStateOf("") }
-    var reply by remember { mutableStateOf("مساء الخير. أنا FATEH JARVIS. كيف أستطيع مساعدتك؟") }
+    var reply by remember { mutableStateOf("مساء الخير. أنا FATEH JARVIS. عقلي المحلي جاهز عندما تحمّل النموذج.") }
     var busy by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var loading by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val bg = Color(0xFF050B16)
     val cyan = Color(0xFF36D9F5)
 
@@ -192,30 +243,58 @@ private fun JarvisScreen(
         onBackground = Color(0xFFE8F7FF), onSurface = Color(0xFFE8F7FF)
     )) {
         Column(
-            Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(22.dp),
+            Modifier.fillMaxSize().background(bg).verticalScroll(rememberScrollState()).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Spacer(Modifier.height(28.dp))
-            Text("F A T E H", color = cyan, fontSize = 14.sp, letterSpacing = 7.sp)
-            Text("J.A.R.V.I.S", color = Color.White, fontSize = 34.sp, letterSpacing = 4.sp)
-            Text("PERSONAL AI SYSTEM", color = cyan.copy(alpha = .7f), fontSize = 10.sp, letterSpacing = 3.sp)
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(20.dp))
+            Text("F A T E H", color = cyan, fontSize = 13.sp, letterSpacing = 7.sp)
+            Text("J.A.R.V.I.S", color = Color.White, fontSize = 32.sp, letterSpacing = 4.sp)
+            Text("LOCAL INTELLIGENCE SYSTEM", color = cyan.copy(alpha = .7f), fontSize = 10.sp, letterSpacing = 2.sp)
+            Spacer(Modifier.height(22.dp))
             Box(
-                Modifier.size(174.dp).background(Color(0xFF0D2638), RoundedCornerShape(100.dp)),
+                Modifier.size(150.dp).background(Color(0xFF0D2638), RoundedCornerShape(100.dp)),
                 contentAlignment = Alignment.Center
-            ) {
-                Text("◉", color = cyan, fontSize = 92.sp)
-            }
-            Spacer(Modifier.height(24.dp))
-            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101D30))) {
-                Text(reply, Modifier.padding(18.dp), color = Color(0xFFE8F7FF), fontSize = 15.sp)
-            }
+            ) { Text("◉", color = cyan, fontSize = 82.sp) }
             Spacer(Modifier.height(18.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101D30))) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(if (modelLoaded) "العقل المحلي يعمل" else "حالة العقل المحلي", color = cyan, fontSize = 14.sp)
+                    Text(modelStatus, color = Color(0xFFE8F7FF), fontSize = 12.sp, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(8.dp))
+                    if (!modelReady) {
+                        Button(onClick = onDownloadModel, modifier = Modifier.fillMaxWidth()) {
+                            Text("تنزيل نموذج الذكاء الاصطناعي (1.12 GB)")
+                        }
+                    } else if (!modelLoaded) {
+                        Button(
+                            onClick = {
+                                if (!loading) {
+                                    loading = true
+                                    scope.launch {
+                                        reply = onLoadModel()
+                                        loading = false
+                                        onSpeak(reply)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !loading
+                        ) { Text(if (loading) "جارٍ تحميل العقل..." else "تشغيل العقل المحلي") }
+                    } else {
+                        Text("✓ جاهز للعمل دون إنترنت", color = Color(0xFF70E0A0), fontSize = 13.sp)
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF101D30))) {
+                Text(reply, Modifier.fillMaxWidth().padding(16.dp), color = Color(0xFFE8F7FF), fontSize = 15.sp)
+            }
+            Spacer(Modifier.height(14.dp))
             OutlinedTextField(
                 value = prompt, onValueChange = { prompt = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("أعطِ أمراً لجارفيس") },
-                placeholder = { Text("مثال: اشرح لي...") },
+                placeholder = { Text("مثال: افتح يوتيوب أو اشرح لي...") },
                 minLines = 2
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -230,37 +309,34 @@ private fun JarvisScreen(
                                 onSpeak(reply)
                             }
                         }
-                    }, modifier = Modifier.weight(1f), enabled = !busy
-                ) { Text(if (busy) "جارٍ الرد..." else "إرسال") }
-                OutlinedButton(onClick = { onListen { heard ->
-                    prompt = heard
-                    if (!busy) {
-                        busy = true
-                        scope.launch {
-                            reply = onAsk(heard)
-                            busy = false
-                            onSpeak(reply)
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = modelLoaded && !busy
+                ) { Text(if (busy) "جارٍ التفكير..." else "إرسال") }
+                OutlinedButton(
+                    onClick = { onListen { heard ->
+                        prompt = heard
+                        if (!busy && modelLoaded) {
+                            busy = true
+                            scope.launch {
+                                reply = onAsk(heard)
+                                busy = false
+                                onSpeak(reply)
+                            }
                         }
-                    }
-                } }, modifier = Modifier.weight(1f)) { Text("🎙 تحدث") }
+                    } },
+                    modifier = Modifier.weight(1f),
+                    enabled = modelLoaded && !busy
+                ) { Text("🎙 تحدث محلياً") }
             }
-            Spacer(Modifier.height(18.dp))
-            OutlinedTextField(
-                value = key, onValueChange = { key = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("OpenAI API Key") },
-                placeholder = { Text("أدخل مفتاح OpenAI هنا") },
-                singleLine = true
-            )
-            Button(onClick = { onSaveKey(key); reply = "تم حفظ OpenAI API Key على هذا الهاتف." },
-                modifier = Modifier.fillMaxWidth()) { Text("حفظ المفتاح") }
+            Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = onEnableAutomation, modifier = Modifier.fillMaxWidth()) {
-                Text("إعداد صلاحية التحكم بالتطبيقات")
+                Text("تفعيل صلاحية التحكم بالتطبيقات")
             }
             Text(
-                "OpenAI API • gpt-6-luna • وضع الاستجابة السريعة",
-                color = Color.Gray, fontSize = 11.sp,
-                modifier = Modifier.padding(top = 18.dp, bottom = 20.dp)
+                "التنزيل يحتاج الإنترنت مرة واحدة فقط. بعد اكتمال النموذج وتشغيله، أوقف الإنترنت وجرب جارفيس.",
+                color = Color.Gray, fontSize = 11.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 14.dp, bottom = 20.dp)
             )
         }
     }
