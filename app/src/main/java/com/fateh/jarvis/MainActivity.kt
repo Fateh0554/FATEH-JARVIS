@@ -37,7 +37,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
-        .callTimeout(50, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS)
         .build()
     private lateinit var prefs: SharedPreferences
 
